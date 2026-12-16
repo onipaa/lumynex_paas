@@ -1,0 +1,4 @@
+# Same pins as lumynex_saas/requirements.txt. gunicorn is the process the IaaS unit runs.
+Django==4.2.30
+psycopg[binary]==3.2.13
+gunicorn==23.0.0

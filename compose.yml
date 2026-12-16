@@ -1,0 +1,83 @@
+# One of each IaaS piece for a laptop. OpenBao is a single Raft node.
+# PostgreSQL is one server, not Patroni. Django runs the login site from lumynex_saas.
+
+name: lumynex_paas
+
+services:
+  openbao:
+    image: openbao/openbao:2.6.1
+    user: root
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["apk add --no-cache bash >/dev/null && bash /openbao/server.sh"]
+    cap_add:
+      - IPC_LOCK
+    ports:
+      - "8200:8200"
+    volumes:
+      - ./openbao/openbao.hcl:/openbao/config/openbao.hcl:ro
+      - ./openbao/server.sh:/openbao/server.sh:ro
+      - openbao-data:/openbao/data
+      - openbao-audit:/openbao/audit
+    healthcheck:
+      test: ["CMD-SHELL", "bao status -address=http://127.0.0.1:8200 >/dev/null 2>&1 || [ $$? -eq 2 ]"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  openbao-init:
+    image: openbao/openbao:2.6.1
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["apk add --no-cache bash jq >/dev/null && bash /openbao/init.sh"]
+    user: root
+    environment:
+      BAO_ADDR: http://openbao:8200
+    volumes:
+      - ./openbao/init.sh:/openbao/init.sh:ro
+      - openbao-init:/openbao/init
+    depends_on:
+      openbao:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_DB: lumynex
+      POSTGRES_USER: lumynex_app
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lumynex_app -d lumynex"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  django:
+    build:
+      context: ./django
+    working_dir: /opt/lumynex-login
+    command: ["gunicorn", "--workers", "2", "--bind", "0.0.0.0:8001", "--timeout", "30", "login_site.wsgi:application"]
+    environment:
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-lab-login-site}
+      DATABASE_HOST: postgres
+      DATABASE_PORT: "5432"
+      DATABASE_NAME: lumynex
+      DATABASE_USER: lumynex_app
+      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1
+      DJANGO_CSRF_TRUSTED_ORIGINS: http://localhost:8001,http://127.0.0.1:8001
+    ports:
+      - "8001:8001"
+    volumes:
+      - ../lumynex_saas:/opt/lumynex-login:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  openbao-data:
+  openbao-audit:
+  openbao-init:
+  postgres-data:
